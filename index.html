@@ -1,0 +1,655 @@
+<div class="overlay" id="startScreen">
+  <div class="dog-icon">🌭</div>
+  <div class="title">Granny's<br>Wiener Escape</div>
+  <div class="sub">Loxnezzz Games — 3D Deluxe Edition</div>
+  
+  <div class="inst">
+    You are a <b>dachshund</b> trapped in Granny's haunted house!<br>
+    Collect all <b>bones</b> & rescue <b>wiener dogs</b>!<br>
+    Find the <b>door</b> to escape into freedom!<br>
+    Avoid <b class="red">GRANNY</b> — she crochets dachshunds into sweaters!<br><br>
+    <b>WASD / Arrows</b> = Move &nbsp;|&nbsp; <b>Mouse</b> = Look<br>
+    <b>Shift / Space</b> = Sprint (watch the bar!)<br>
+    <b>Click</b> to lock your mouse
+  </div>
+
+  <button class="btn" onclick="startGame()">START GAME</button>
+</div>
+
+<div class="overlay hidden" id="loseScreen">
+  <div class="title">CAUGHT!</div>
+  <div id="losemsg">Granny turned you into a sweater...</div>
+  <div id="losescore"></div>
+  <button class="btn" onclick="startGame()">TRY AGAIN</button>
+</div>
+
+<div class="overlay hidden" id="winScreen">
+  <div class="title" style="color:#44ff88;">ESCAPED!</div>
+  <div id="winmsg">You made it out alive!</div>
+  <div id="winscore"></div>
+  <button class="btn green" onclick="startGame()">PLAY AGAIN</button>
+</div>
+
+<div id="mpad">
+  <div class="dpad">
+    <button style="grid-column:2" id="mu">↑</button>
+    <button style="grid-column:1;grid-row:2" id="ml">←</button>
+    <button style="grid-column:2;grid-row:2" id="md">↓</button>
+    <button style="grid-column:3;grid-row:2" id="mr">→</button>
+  </div>
+</div>
+
+<button id="sprintBtn" ontouchstart="mob.sprint=true" ontouchend="mob.sprint=false" onmousedown="mob.sprint=true" onmouseup="mob.sprint=false">
+  <br>SPRINT
+</button>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ===================== THREE.JS SETUP =====================
+const renderer = new THREE.WebGLRenderer({canvas:document.getElementById('c'),antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.setClearColor(0x000000);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x0a0005, 0.1);
+
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.1, 100);
+
+function onResize(){
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', onResize);
+onResize();
+
+// ===================== GAME CONSTANTS =====================
+const CELL = 3;
+const MAP_W = 18;
+const MAP_H = 18;
+
+// ===================== STATE =====================
+let gameActive = false;
+let bonesCollected = 0;
+let totalBones = 0;
+let wienersSaved = 0;
+let playerWon = false;
+let doorOpen = false;
+let clock = new THREE.Clock();
+let sprintStamina = 100;
+let sprintExhausted = false;
+let isSprinting = false;
+let jumpscareTimer = 0;
+let scareSoundTimer = 0;
+let grannyRoamMode = false; 
+let spawnedItems = []; 
+let spawnTimer = 0;
+let ghostMeshes = []; 
+let heartbeatIntensity = 0;
+
+// ===================== INPUT =====================
+const keys = {};
+const mob = {w:false,s:false,a:false,d:false,sprint:false};
+document.addEventListener('keydown', e=>{keys[e.code]=true;});
+document.addEventListener('keyup', e=>{keys[e.code]=false;});
+
+['mu','md','ml','mr'].forEach((id,i)=>{
+  const dirs=['w','s','a','d'];
+  const el=document.getElementById(id);
+  if(!el)return;
+  el.addEventListener('touchstart',e=>{e.preventDefault();mob[dirs[i]]=true;});
+  el.addEventListener('touchend', e=>{e.preventDefault();mob[dirs[i]]=false;});
+  el.addEventListener('mousedown', ()=>mob[dirs[i]]=true);
+  el.addEventListener('mouseup', ()=>mob[dirs[i]]=false);
+});
+
+let yaw=0, pitch=0;
+document.addEventListener('click', ()=>{ if(gameActive) document.getElementById('c').requestPointerLock(); });
+document.addEventListener('mousemove', e=>{
+  if(document.pointerLockElement===document.getElementById('c')){
+    yaw -= e.movementX * 0.002;
+    pitch -= e.movementY * 0.002;
+    pitch = Math.max(-Math.PI/3, Math.min(Math.PI/3, pitch));
+  }
+});
+
+// ===================== MATERIALS =====================
+const matFloor = new THREE.MeshLambertMaterial({color:0x1a0d12});
+const matWall = new THREE.MeshLambertMaterial({color:0x3d1e2e});
+const matWall2 = new THREE.MeshLambertMaterial({color:0x2d1522});
+const matCeil = new THREE.MeshLambertMaterial({color:0x120810});
+const matFurn = new THREE.MeshLambertMaterial({color:0x4a2234});
+const matBone = new THREE.MeshLambertMaterial({color:0xf5ead0,emissive:0xffcc44,emissiveIntensity:0.6});
+const matDoor = new THREE.MeshLambertMaterial({color:0x553322});
+const matDoorOpen=new THREE.MeshLambertMaterial({color:0x22aa44,emissive:0x44ff88,emissiveIntensity:0.7});
+const matGranny = new THREE.MeshLambertMaterial({color:0x5a3060});
+const matGrannyHead=new THREE.MeshLambertMaterial({color:0xe8c9a0});
+const matGrannyHair=new THREE.MeshLambertMaterial({color:0xcccccc});
+const matEyeRed =new THREE.MeshLambertMaterial({color:0xff0000,emissive:0xff2200,emissiveIntensity:2});
+const matDogBody=new THREE.MeshLambertMaterial({color:0xc8753a});
+const matDogDark=new THREE.MeshLambertMaterial({color:0x8b4513});
+const matNose =new THREE.MeshLambertMaterial({color:0x111111});
+const matWiener =new THREE.MeshLambertMaterial({color:0xcc5522,emissive:0xff8833,emissiveIntensity:0.4});
+const matWienerBelly=new THREE.MeshLambertMaterial({color:0xe8b090});
+const matCandleFlame=new THREE.MeshLambertMaterial({color:0xffaa00,emissive:0xff6600,emissiveIntensity:2});
+const matGhost =new THREE.MeshLambertMaterial({color:0xaaddff,emissive:0x8888ff,emissiveIntensity:0.8,transparent:true,opacity:0.35});
+const matBlood =new THREE.MeshLambertMaterial({color:0x660000,emissive:0x220000,emissiveIntensity:0.3});
+const matSpeedBoost=new THREE.MeshLambertMaterial({color:0x00ffff,emissive:0x00ccff,emissiveIntensity:1.2,transparent:true,opacity:0.9});
+const matScaredStar=new THREE.MeshLambertMaterial({color:0xffff00,emissive:0xffff00,emissiveIntensity:1.5});
+
+// ===================== GEOMETRY HELPERS =====================
+function box(w,h,d){ return new THREE.BoxGeometry(w,h,d); }
+function sphere(r,s=8){ return new THREE.SphereGeometry(r,s,s); }
+function cyl(rt,rb,h,s=8){ return new THREE.CylinderGeometry(rt,rb,h,s); }
+
+// ===================== MAP =====================
+let grid=[], wallMeshes=[], boneMeshes=[], doorMesh=null, granny3d=null;
+let grannyPos = new THREE.Vector3();
+let grannyTarget = new THREE.Vector3();
+let grannyPathTimer = 0;
+let grannyBaseSpeed = 2.8;
+let grannySpeed = 2.8;
+let grannyEyeMeshes = [];
+let playerPos = new THREE.Vector3();
+const playerHeight = 0.6;
+let wienerMeshes = [];
+let candleMeshes = [];
+let grannyLight3d = null;
+let flashlight3d = null;
+let playerFlashlightTarget = null;
+
+function clearScene(){
+  const toRemove=[];
+  scene.traverse(o=>{
+    if(o!==scene && !(o instanceof THREE.AmbientLight) && !(o instanceof THREE.DirectionalLight))
+    toRemove.push(o);
+  });
+  toRemove.forEach(o=>scene.remove(o));
+  wallMeshes=[]; boneMeshes=[]; grannyEyeMeshes=[];
+  wienerMeshes=[]; candleMeshes=[]; spawnedItems=[]; ghostMeshes=[];
+}
+
+function buildMap(){
+  clearScene();
+
+  grid=[];
+  for(let r=0;r<MAP_H;r++){
+    grid[r]=[];
+    for(let c=0;c<MAP_W;c++){
+      const edge=r===0||r===MAP_H-1||c===0||c===MAP_W-1;
+      grid[r][c]=edge?1:0;
+    }
+  }
+
+  for(let i=0;i<38;i++){
+    const r=2+Math.floor(Math.random()*(MAP_H-4));
+    const c=2+Math.floor(Math.random()*(MAP_W-4));
+    const w=1+Math.floor(Math.random()*3);
+    const h=1+Math.floor(Math.random()*2);
+    for(let dr=0;dr<h;dr++) for(let dc=0;dc<w;dc++){
+      if(r+dr<MAP_H-1&&c+dc<MAP_W-1) grid[r+dr][c+dc]=1;
+    }
+  }
+
+  const free=[];
+  for(let r=0;r<MAP_H;r++) for(let c=0;c<MAP_W;c++) if(grid[r][c]===0) free.push({r,c});
+  const shuffle=arr=>{for(let i=arr.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[arr[i],arr[j]]=[arr[j],arr[i]];}return arr;};
+  shuffle(free);
+
+  const pCell=free[0];
+  let gCell=free.find(f=>Math.abs(f.r-pCell.r)+Math.abs(f.c-pCell.c)>10)||free[free.length-1];
+
+  playerPos.set(pCell.c*CELL, playerHeight, pCell.r*CELL);
+  camera.position.copy(playerPos);
+  grannyPos.set(gCell.c*CELL, 0, gCell.r*CELL);
+  grannyTarget.copy(grannyPos);
+
+  totalBones = 10;
+  bonesCollected = 0;
+  wienersSaved = 0;
+  doorOpen = false;
+  boneMeshes = [];
+  wienerMeshes = [];
+  spawnedItems = [];
+  ghostMeshes = [];
+  document.getElementById('wienerCount').textContent = '0';
+
+  const boneSpots = free.filter(f=>(f.r!==pCell.r||f.c!==pCell.c)&&(f.r!==gCell.r||f.c!==gCell.c)).slice(2,2+totalBones);
+  const wienerSpots = free.filter(f=>(f.r!==pCell.r||f.c!==pCell.c)).slice(2+totalBones, 2+totalBones+4);
+  const doorCell = free[free.length-3];
+
+  const halfW=MAP_W*CELL/2, halfH=MAP_H*CELL/2;
+
+  const floorGeo = new THREE.PlaneGeometry(MAP_W*CELL, MAP_H*CELL);
+  const floor = new THREE.Mesh(floorGeo, matFloor);
+  floor.rotation.x=-Math.PI/2; floor.position.set(halfW-CELL/2, 0, halfH-CELL/2);
+  floor.receiveShadow=true;
+  scene.add(floor);
+
+  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(MAP_W*CELL,MAP_H*CELL), matCeil);
+  ceil.rotation.x=Math.PI/2; ceil.position.set(halfW-CELL/2, 2.4, halfH-CELL/2);
+  scene.add(ceil);
+
+  for(let r=0;r<MAP_H;r++) for(let c=0;c<MAP_W;c++){
+    if(grid[r][c]!==1) continue;
+    const isEdge=r===0||r===MAP_H-1||c===0||c===MAP_W-1;
+    const mat=isEdge?(Math.random()>0.5?matWall:matWall2):matFurn;
+    const h=isEdge?2.4:1.8;
+    const wm=new THREE.Mesh(box(CELL,h,CELL), mat);
+    wm.position.set(c*CELL, h/2, r*CELL);
+    wm.castShadow=true; wm.receiveShadow=true;
+    scene.add(wm);
+    wallMeshes.push({mesh:wm, c, r, h});
+
+    if(Math.random()<0.08 && isEdge){
+      const splat=new THREE.Mesh(new THREE.PlaneGeometry(0.4+Math.random()*0.6,0.3+Math.random()*0.4),matBlood);
+      splat.position.set(c*CELL, 0.8+Math.random()*0.8, r*CELL);
+      splat.rotation.y=Math.random()*Math.PI*2;
+      scene.add(splat);
+    }
+  }
+
+  {
+    const dm=new THREE.Mesh(box(CELL,2.2,0.2), matDoor);
+    dm.position.set(doorCell.c*CELL, 1.1, doorCell.r*CELL);
+    dm.castShadow=true;
+    scene.add(dm);
+    doorMesh={mesh:dm, c:doorCell.c, r:doorCell.r};
+  }
+
+  boneSpots.forEach(spot=>{
+    const g=new THREE.Group();
+    const shaft=new THREE.Mesh(cyl(0.055,0.055,0.5,8), matBone);
+    shaft.rotation.z=Math.PI/2;
+    g.add(shaft);
+    [-0.25,0.25].forEach(x=>{
+      const k=new THREE.Mesh(sphere(0.095,6), matBone);
+      k.position.set(x,0,0);
+      g.add(k);
+    });
+    g.position.set(spot.c*CELL, 0.5, spot.r*CELL);
+    const light=new THREE.PointLight(0xffcc44,1.0,3.5);
+    light.position.set(0,0.3,0);
+    g.add(light);
+    scene.add(g);
+    boneMeshes.push({group:g, c:spot.c, r:spot.r, collected:false});
+  });
+
+  wienerSpots.forEach(spot=>{
+    const g = buildWienerDog();
+    g.position.set(spot.c*CELL, 0.2, spot.r*CELL);
+    const light=new THREE.PointLight(0xff8844,1.2,3);
+    g.add(light);
+    scene.add(g);
+    wienerMeshes.push({group:g, c:spot.c, r:spot.r, saved:false});
+  });
+
+  for(let i=0;i<8;i++){
+    const spot = free[Math.floor(Math.random()*free.length)];
+    const candleG = new THREE.Group();
+    const stick = new THREE.Mesh(cyl(0.05,0.06,0.35,8), new THREE.MeshLambertMaterial({color:0xffddcc}));
+    stick.position.y=0.175;
+    candleG.add(stick);
+    const flame = new THREE.Mesh(sphere(0.07,6), matCandleFlame);
+    flame.position.y=0.42;
+    candleG.add(flame);
+    const candleLight=new THREE.PointLight(0xff8833,0.8+Math.random()*0.4,4);
+    candleLight.position.y=0.42;
+    candleG.add(candleLight);
+    candleG.position.set(spot.c*CELL + (Math.random()-0.5)*0.5, 0, spot.r*CELL + (Math.random()-0.5)*0.5);
+    scene.add(candleG);
+    candleMeshes.push({group:candleG, light:candleLight, baseIntensity:candleLight.intensity});
+  }
+
+  for(let i=0;i<5;i++){
+    const spot = free[Math.floor(Math.random()*free.length)];
+    const g = buildGhost();
+    g.position.set(spot.c*CELL, 1.5+Math.random()*0.5, spot.r*CELL);
+    g.userData.floatOffset = Math.random()*Math.PI*2;
+    g.userData.floatSpeed = 0.3+Math.random()*0.3;
+    g.userData.driftAngle = Math.random()*Math.PI*2;
+    g.userData.driftSpeed = 0.4+Math.random()*0.3;
+    scene.add(g);
+    ghostMeshes.push(g);
+  }
+
+  granny3d = buildGranny();
+  granny3d.position.copy(grannyPos);
+  scene.add(granny3d);
+
+  scene.add(new THREE.AmbientLight(0x150010, 0.5));
+
+  grannyLight3d = new THREE.PointLight(0xff0000, 2.0, 7);
+  grannyLight3d.position.set(0, 2, 0);
+  granny3d.add(grannyLight3d);
+
+  flashlight3d = new THREE.SpotLight(0xfff5e0, 3.5, 20, Math.PI/5, 0.35, 1.2);
+  flashlight3d.castShadow = false;
+  playerFlashlightTarget = new THREE.Object3D();
+  playerFlashlightTarget.position.set(0,0,-10);
+  camera.add(flashlight3d);
+  camera.add(playerFlashlightTarget);
+  flashlight3d.target = playerFlashlightTarget;
+
+  const playerFill = new THREE.PointLight(0x553333, 0.4, 3);
+  playerFill.position.set(0,-0.2,0);
+  camera.add(playerFill);
+
+  scene.add(camera);
+
+  document.getElementById('boneCount').textContent=0;
+  document.getElementById('boneTotal').textContent=totalBones;
+  document.getElementById('doorHint').style.display='none';
+
+  sprintStamina=100;
+  sprintExhausted=false;
+  isSprinting=false;
+  updateSprintBar();
+  spawnTimer=8;
+  grannyBaseSpeed=2.8;
+  grannySpeed=grannyBaseSpeed;
+}
+
+function buildWienerDog(){
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.13,0.13,0.7,10), matWiener);
+  body.rotation.z=Math.PI/2; body.position.y=0.18; g.add(body);
+  const belly = new THREE.Mesh(new THREE.CylinderGeometry(0.1,0.1,0.5,8), matWienerBelly);
+  belly.rotation.z=Math.PI/2; belly.position.set(0,0.13,0); g.add(belly);
+  const head = new THREE.Mesh(sphere(0.14,8), matWiener);
+  head.position.set(-0.42,0.25,0); g.add(head);
+  const snout = new THREE.Mesh(new THREE.CylinderGeometry(0.07,0.08,0.14,8), matDogDark);
+  snout.rotation.z=Math.PI/2; snout.position.set(-0.56,0.22,0); g.add(snout);
+  const nose = new THREE.Mesh(sphere(0.04,6), matNose);
+  nose.position.set(-0.63,0.24,0); g.add(nose);
+  [-0.06,0.06].forEach(z=>{
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.07,6,4), matDogDark);
+    ear.scale.set(0.5,0.8,1); ear.position.set(-0.38,0.36,z); g.add(ear);
+  });
+  [-0.06,0.06].forEach(z=>{
+    const eye=new THREE.Mesh(sphere(0.03,6),matNose);
+    eye.position.set(-0.5,0.28,z); g.add(eye);
+    const eyeShine=new THREE.Mesh(sphere(0.015,4),new THREE.MeshLambertMaterial({color:0xffffff,emissive:0xffffff,emissiveIntensity:1}));
+    eyeShine.position.set(-0.52,0.29,z+0.01); g.add(eyeShine);
+  });
+  const tail=new THREE.Mesh(cyl(0.025,0.04,0.25,6), matWiener);
+  tail.rotation.z=-0.4; tail.position.set(0.44,0.32,0); g.add(tail);
+  [[-0.25,-0.05],[0.2,-0.05],[-0.25,0.05],[0.2,0.05]].forEach(([x,z])=>{
+    const leg=new THREE.Mesh(cyl(0.04,0.04,0.2,6), matDogDark);
+    leg.position.set(x,0.02,z); g.add(leg);
+  });
+  const ring=new THREE.Mesh(new THREE.TorusGeometry(0.25,0.03,6,18), matWiener);
+  ring.position.y=-0.05; ring.rotation.x=Math.PI/2; g.add(ring);
+  g.rotation.y=Math.random()*Math.PI*2;
+  return g;
+}
+
+function buildGranny(){
+  const g=new THREE.Group();
+  const body=new THREE.Mesh(new THREE.CylinderGeometry(0.35,0.45,1.1,10),matGranny);
+  body.position.y=0.55; g.add(body);
+  const head=new THREE.Mesh(sphere(0.3,10),matGrannyHead);
+  head.position.y=1.4; g.add(head);
+  const hair=new THREE.Mesh(sphere(0.25,8),matGrannyHair);
+  hair.position.y=1.68; g.add(hair);
+  const bun=new THREE.Mesh(sphere(0.15,8),matGrannyHair);
+  bun.position.set(0,1.82,0); g.add(bun);
+  [-0.12,0.12].forEach(x=>{
+    const eye=new THREE.Mesh(sphere(0.07,8),matEyeRed);
+    eye.position.set(x,1.42,0.26); g.add(eye);
+    grannyEyeMeshes.push(eye);
+    const pupil=new THREE.Mesh(sphere(0.035,6),matNose);
+    pupil.position.set(x,1.42,0.32); g.add(pupil);
+    const eyeGlow=new THREE.PointLight(0xff0000,0.6,1.5);
+    eyeGlow.position.set(x,1.42,0.3); g.add(eyeGlow);
+  });
+  const nose=new THREE.Mesh(sphere(0.045,6),matDogDark);
+  nose.position.set(0,1.34,0.3); g.add(nose);
+  for(let i=0;i<5;i++){
+    const tooth=new THREE.Mesh(box(0.04,0.06,0.04),new THREE.MeshLambertMaterial({color:0xffeecc}));
+    tooth.position.set(-0.1+i*0.05,1.25+Math.abs(i-2)*0.02,0.29); g.add(tooth);
+  }
+  [-1,1].forEach(side=>{
+    const arm=new THREE.Mesh(cyl(0.07,0.07,0.65,6),matGranny);
+    arm.rotation.z=side*0.6; arm.position.set(side*0.48,0.85,0); g.add(arm);
+    const forearm=new THREE.Mesh(cyl(0.06,0.06,0.5,6),matGrannyHead);
+    forearm.rotation.z=side*0.4; forearm.position.set(side*0.72,1.1,0); g.add(forearm);
+    const needle=new THREE.Mesh(cyl(0.025,0.025,0.9,4),new THREE.MeshLambertMaterial({color:0xffcc44,emissive:0xffaa00,emissiveIntensity:0.8}));
+    needle.rotation.z=side*(-0.7); needle.position.set(side*0.85,1.2,0); g.add(needle);
+  });
+  [-0.15,0.15].forEach(x=>{
+    const leg=new THREE.Mesh(cyl(0.1,0.1,0.5,6),matGranny);
+    leg.position.set(x,-0.05,0); g.add(leg);
+  });
+  g.castShadow=true;
+  return g;
+}
+
+function buildGhost(){
+  const g=new THREE.Group();
+  const body=new THREE.Mesh(sphere(0.25,8),matGhost);
+  g.add(body);
+  const tail=new THREE.Mesh(cyl(0.18,0.05,0.3,6),matGhost);
+  tail.position.y=-0.25; g.add(tail);
+  [-0.1,0.1].forEach(x=>{
+    const eye=new THREE.Mesh(sphere(0.05,6),new THREE.MeshLambertMaterial({color:0x0000ff,emissive:0x0044ff,emissiveIntensity:2}));
+    eye.position.set(x,0.05,0.22); g.add(eye);
+  });
+  const glow=new THREE.PointLight(0x6688ff,0.5,3);
+  g.add(glow);
+  return g;
+}
+
+function spawnItem(freeCell){
+  const type=Math.random()<0.4?'speed':'scare';
+  const g=new THREE.Group();
+  if(type==='speed'){
+    const orb=new THREE.Mesh(sphere(0.18,8),matSpeedBoost);
+    g.add(orb);
+    const light=new THREE.PointLight(0x00ffff,1.2,3);
+    g.add(light);
+    g.userData.type='speed';
+    g.userData.label='SPRINT REFILL!';
+  } else {
+    const star=new THREE.Mesh(sphere(0.18,8),matScaredStar);
+    g.add(star);
+    const light=new THREE.PointLight(0xffff00,1.2,3);
+    g.add(light);
+    g.userData.type='scare';
+    g.userData.label='SCARE GRANNY!';
+  }
+  g.position.set(freeCell.c*CELL, 0.6, freeCell.r*CELL);
+  scene.add(g);
+  spawnedItems.push({group:g, c:freeCell.c, r:freeCell.r, picked:false});
+}
+
+function bfsPath(fromC,fromR,toC,toR){
+  const key=(c,r)=>`${c},${r}`;
+  const visited=new Set([key(fromC,fromR)]);
+  const queue=[{c:fromC,r:fromR,path:[]}];
+  const dirs=[{c:1,r:0},{c:-1,r:0},{c:0,r:1},{c:0,r:-1},{c:1,r:1},{c:-1,r:1},{c:1,r:-1},{c:-1,r:-1}];
+  while(queue.length){
+    const cur=queue.shift();
+    if(cur.c===toC&&cur.r===toR) return cur.path;
+    for(const d of dirs){
+      const nc=cur.c+d.c,nr=cur.r+d.r;
+      if(nc<0||nr<0||nc>=MAP_W||nr>=MAP_H) continue;
+      const k=key(nc,nr);
+      if(Math.abs(d.c)===1&&Math.abs(d.r)===1){
+        if(grid[cur.r][nc]===1||grid[nr][cur.c]===1) continue;
+      }
+      if(!visited.has(k)&&grid[nr]&&grid[nr][nc]===0){
+        visited.add(k);
+        queue.push({c:nc,r:nr,path:[...cur.path,{c:nc,r:nr}]});
+      }
+    }
+  }
+  return [];
+}
+
+let grannyPath=[];
+let grannyNextCell=null;
+let blinkTimer=1.5;
+let eyeOpen=true;
+let grannyScare=false;
+let grannyScareTimer=0;
+
+function collidesWall(x,z,radius=0.38){
+  const c=Math.round(x/CELL), r=Math.round(z/CELL);
+  for(let dc=-1;dc<=1;dc++) for(let dr=-1;dr<=1;dr++){
+    const nc=c+dc, nr=r+dr;
+    if(nc<0||nr<0||nc>=MAP_W||nr>=MAP_H) continue;
+    if(grid[nr]&&grid[nr][nc]===1){
+      const wx=nc*CELL, wz=nr*CELL;
+      const hw=CELL/2+radius, hd=CELL/2+radius;
+      if(Math.abs(x-wx)<hw&&Math.abs(z-wz)<hd) return true;
+    }
+  }
+  return false;
+}
+
+function updateSprintBar(){
+  const fill=document.getElementById('sprintFill');
+  const label=document.getElementById('sprintExhausted');
+  fill.style.width=sprintStamina+'%';
+  fill.style.background=sprintStamina>50?'linear-gradient(90deg,#0099cc,#44ddff)':
+  sprintStamina>25?'linear-gradient(90deg,#cc8800,#ffcc00)':
+  'linear-gradient(90deg,#cc2200,#ff4400)';
+  label.style.display=sprintExhausted?'block':'none';
+}
+
+let warningTimer=0;
+function showWarning(txt, color='#ff0000'){
+  const el=document.getElementById('warningMsg');
+  el.textContent=txt;
+  el.style.color=color;
+  el.style.opacity='1';
+  warningTimer=1.5;
+}
+
+function triggerJumpscare(txt='BOO!'){
+  const el=document.getElementById('jumpscareContainer');
+  document.getElementById('jumpscareText').textContent=txt;
+  el.style.opacity='1';
+  document.getElementById('scareFlash').style.background='rgba(255,255,255,0.8)';
+  setTimeout(()=>{
+    el.style.opacity='0';
+    document.getElementById('scareFlash').style.background='rgba(255,255,255,0)';
+  }, 600);
+}
+
+function startGame(){
+  ['startScreen','loseScreen','winScreen'].forEach(id=>document.getElementById(id).classList.add('hidden'));
+  gameActive=true; playerWon=false;
+  yaw=0; pitch=0;
+  buildMap();
+  clock.start();
+  if(animId) cancelAnimationFrame(animId);
+  tick();
+}
+
+let animId=null;
+let bobTime=0;
+let grannyAngryTimer=0;
+
+function tick(){
+  if(!gameActive){animId=null;return;}
+  animId=requestAnimationFrame(tick);
+  const dt=Math.min(clock.getDelta(),0.05);
+  update(dt);
+  renderer.render(scene,camera);
+}
+
+function update(dt){
+  const t=Date.now()*0.001;
+  const wantSprint=(keys['ShiftLeft']||keys['ShiftRight']||keys['Space']||mob.sprint);
+  isSprinting=wantSprint&&!sprintExhausted&&sprintStamina>0;
+
+  if(isSprinting){
+    sprintStamina=Math.max(0,sprintStamina-dt*28);
+    if(sprintStamina<=0){ sprintExhausted=true; }
+  } else {
+    const regenRate=sprintExhausted?8:16;
+    sprintStamina=Math.min(100,sprintStamina+dt*regenRate);
+    if(sprintExhausted&&sprintStamina>=30) sprintExhausted=false;
+  }
+  updateSprintBar();
+
+  const moveSpeed = isSprinting ? 8.0 : 4.5;
+  const forward=new THREE.Vector3(-Math.sin(yaw),0,-Math.cos(yaw));
+  const right=new THREE.Vector3(Math.cos(yaw),0,-Math.sin(yaw));
+  let move=new THREE.Vector3();
+
+  if(keys['KeyW']||keys['ArrowUp']||mob.w) move.add(forward);
+  if(keys['KeyS']||keys['ArrowDown']||mob.s) move.sub(forward);
+  if(keys['KeyA']||keys['ArrowLeft']||mob.a) move.sub(right);
+  if(keys['KeyD']||keys['ArrowRight']||mob.d) move.add(right);
+
+  const isMoving=move.lengthSq()>0;
+  if(isMoving){
+    move.normalize().multiplyScalar(moveSpeed*dt);
+    const nx=playerPos.x+move.x;
+    const nz=playerPos.z+move.z;
+    if(!collidesWall(nx,playerPos.z)) playerPos.x=nx;
+    if(!collidesWall(playerPos.x,nz)) playerPos.z=nz;
+  }
+
+  camera.position.set(playerPos.x, playerHeight, playerPos.z);
+  camera.rotation.order='YXZ';
+  camera.rotation.y=yaw;
+  camera.rotation.x=pitch;
+
+  const pGridC=Math.round(playerPos.x/CELL);
+  const pGridR=Math.round(playerPos.z/CELL);
+  const gGridC=Math.round(grannyPos.x/CELL);
+  const gGridR=Math.round(grannyPos.z/CELL);
+
+  grannyPathTimer-=dt;
+  if(grannyPathTimer<=0){
+    grannyPathTimer=0.45;
+    grannyPath=bfsPath(gGridC,gGridR,pGridC,pGridR);
+  }
+
+  if(grannyNextCell===null||grannyPos.distanceTo(new THREE.Vector3(grannyNextCell.c*CELL,0,grannyNextCell.r*CELL))<0.15){
+    if(grannyPath.length>0) grannyNextCell=grannyPath.shift();
+  }
+
+  if(grannyNextCell){
+    const target=new THREE.Vector3(grannyNextCell.c*CELL,0,grannyNextCell.r*CELL);
+    const toTarget=target.clone().sub(grannyPos);
+    if(toTarget.length()>0.05){
+      toTarget.normalize().multiplyScalar(grannySpeed*dt);
+      grannyPos.add(toTarget);
+    }
+  }
+  granny3d.position.set(grannyPos.x,0,grannyPos.z);
+  granny3d.lookAt(playerPos.x, 0, playerPos.z);
+
+  boneMeshes.forEach(b=>{
+    if(b.collected) return;
+    if(Math.hypot(playerPos.x-b.group.position.x, playerPos.z-b.group.position.z)<1.0){
+      b.collected=true; scene.remove(b.group); bonesCollected++;
+      document.getElementById('boneCount').textContent=bonesCollected;
+      if(bonesCollected>=totalBones){ doorOpen=true; doorMesh.mesh.material=matDoorOpen; }
+    }
+  });
+
+  if(Math.hypot(playerPos.x-grannyPos.x, playerPos.z-grannyPos.z)<1.2){
+    gameActive=false;
+    document.getElementById('loseScreen').classList.remove('hidden');
+    document.getElementById('losescore').textContent = `You saved ${wienersSaved} wieners.`;
+    document.exitPointerLock();
+  }
+
+  if(doorOpen && Math.hypot(playerPos.x-doorMesh.c*CELL, playerPos.z-doorMesh.r*CELL)<1.5){
+    gameActive=false;
+    document.getElementById('winScreen').classList.remove('hidden');
+    document.getElementById('winscore').textContent = `Total saved: ${wienersSaved}`;
+    document.exitPointerLock();
+  }
+}
+</script>
+</body>
+</html>
